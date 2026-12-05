@@ -1,0 +1,597 @@
+---
+title: "Modelling Diversity Drivers: Linear Models on the Gentry Transects"
+subtitle: "Statistical & Geospatial Modelling · Self-Study Practical (companion to Sessions 5–6)"
+author: "Markus Holst"
+date: today
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| echo: false
+library(tidyverse)
+```
+
+# How this practical works
+
+*Hypothesis under test*: what actually drives how many woody species turn up in a 0.1 ha forest inventory — rainfall? Elevation? Being in the tropics at all? And do these things act on their own, or does one change how the others behave?
+
+This is a **self-study** practical, built around **12 tasks**. Work through them in order — each one leans on the model, plot, or idea from the one before, the way a real analysis accumulates rather than sitting in independent boxes. For each task:
+
+1.  **A short framing** explains the idea before you touch any code.
+2.  **A task** tells you what to fit, compute, or plot — try it yourself first.
+3.  **A collapsed "Live-coding solution"** shows one way to do it, with the output and what it means. Don't open it until you've had a genuine go.
+4.  **A guiding question** asks you to interpret what you just found, in your own words, before moving on.
+
+::: {.callout-tip title="Setting up"}
+You'll need `tidyverse`, `car` (for `Anova()`), and `emmeans` (for post hoc contrasts). Every model itself is fitted with base `R`'s `lm()`/`aov()`.
+
+```{r}
+#| label: student-setup
+#| eval: false
+install.packages(c("tidyverse", "car", "emmeans"))
+```
+
+This practical picks up right where the exploratory Gentry practical left off: one row per **locality** (n = 197), with mean species richness per transect already summarised, joined to each locality's climate and elevation. If you've already built `gentry_summary` there, you can reuse it directly — otherwise, here's the short version:
+
+```{r}
+#| label: recap-setup
+library(tidyverse)
+load("./Data/gentry197.RData")
+gentry_coord <- read.table("./Data/gentry_coord.txt", header = TRUE, sep = "\t", row.names = 1)
+
+gentry_summary <- gentry_coord
+gentry_summary$locality <- rownames(gentry_coord)
+gentry_summary$mean_richness <- sapply(gentry197, function(x) mean(rowSums(x > 0)))[gentry_summary$locality]
+gentry_summary$abs_lat <- abs(gentry_summary$Lat)
+
+head(gentry_summary)
+```
+
+::: {.callout-note title="Why not build this with a tidyverse pipe?"}
+A `rownames_to_column() |> mutate(...)` chain would do the same job, but tibbles always renumber their row names to `1, 2, 3, ...` — and `plot()` on a fitted model labels its diagnostic points using those row names. Keeping `gentry_summary` as a plain data frame with locality names as row names means Task 3 onwards will label unusual points as `mtcam` or `perinet`, not `"14"` or `"127"`.
+:::
+
+One new variable for this practical: a simple two-level **climate zone**, splitting localities at the Tropic of Cancer/Capricorn (23.5° from the equator) — a clean, ecologically meaningful categorical predictor to set alongside the continuous ones.
+
+```{r}
+
+
+
+```
+
+```{r}
+#| label: climate-zone
+gentry_summary <- gentry_summary |>
+  mutate(climate = factor(if_else(abs_lat < 23.5, "Tropical", "Temperate"),
+                           levels = c("Temperate", "Tropical")))
+
+table(gentry_summary$climate)
+```
+:::
+
+# Part A — One Predictor at a Time
+
+## Task 1 — A first regression, and a first plot
+
+Richness against rainfall is the most obvious place to start: wetter forests are generally thought to support more woody species, through more year-round resource availability for plants. A **linear regression** is exactly `lm()`, the same machinery you've used for a t-test or an ANOVA — just with a continuous predictor instead of a categorical one, which changes the *interpretation* (a slope, not a group difference) but nothing about how you fit it.
+
+::: {.callout-important title="📝 Task 1"}
+Fit `mean_richness ~ Precip` with `lm()`. Look at the coefficients: what does the slope mean in plain English? Then plot the raw data with the fitted line on top.
+:::
+
+```{r}
+
+#Task 1 answer atempt
+
+model <- lm(data=gentry_summary, mean_richness ~Precip)
+
+summary(model)
+
+ggplot(gentry_summary, aes(x=Precip, y=mean_richness)) +
+  geom_point(aes(colour=mean_richness)) +
+  geom_smooth(method=lm,
+              se=FALSE,
+              linetype=2,
+              linewidth = 1.5) +
+  xlab("Precipitation (mm)") +
+  ylab("Species Richness (mean)")
+
+#For every 1mm increase of precipitation, there is supposedly a 0.004% increase in mean species richness.
+
+```
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 1"}
+```{r}
+#| label: t1-sol-fit
+simple_model <- lm(mean_richness ~ Precip, data = gentry_summary)
+summary(simple_model)
+
+#The slope says that for every 1 mm increase in precipitation, there is a 0.004 unit increase of species richness. 
+
+```
+
+```{r}
+#| label: t1-sol-plot
+ggplot(gentry_summary, aes(x = Precip, y = mean_richness)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm") +
+  labs(x = "Precipitation (mm)", y = "Mean richness / transect")
+```
+
+Every additional mm of annual rainfall is associated with about **0.004 more species** per transect — equivalently, 1,000 mm more rainfall predicts about 4 more species. The relationship is real (p « 0.001) but leaves plenty unexplained: R² ≈ 0.31, meaning rainfall alone accounts for under a third of the site-to-site variation in richness.
+:::
+
+**Guiding question:** Looking at the scatter around that line, does a single global slope seem to be telling the whole story — or does the spread of points hint that something else (maybe *where* on Earth a site sits) is also doing real work?
+
+## Task 2 — `lm()` and `aov()`: two names, one machine
+
+Before adding anything else, it's worth cementing something from Session 5: `lm()` and `aov()` aren't two different techniques — they're two interfaces to the identical underlying model. `aov()` simply reformats the output in the shape ANOVA tables traditionally take.
+
+::: {.callout-important title="📝 Task 2"}
+Fit `mean_richness ~ climate` twice: once with `lm()`, once with `aov()`. Compare `summary()` of each. Where, exactly, do the two outputs agree?
+:::
+
+```{r}
+
+aov_model <- aov(data=gentry_summary, mean_richness ~ climate)
+lm_model <- lm(data=gentry_summary, mean_richness ~ climate)
+
+summary(aov_model)
+summary(lm_model)
+
+```
+
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 2"}
+```{r}
+#| label: t2-sol
+lm_climate  <- lm(mean_richness ~ climate, data = gentry_summary)
+aov_climate <- aov(mean_richness ~ climate, data = gentry_summary)
+
+summary(lm_climate)
+summary(aov_climate)
+
+#One might reach for aov when wanting to present only the significant/insignificant effects reported by the test. For example when presenting data for other people, and you only want to report the actual findings and not the underlying analysis. You don't want to confuse the crowd
+```
+
+Identical F-statistic (135.9), identical degrees of freedom (1, 195), identical p-value. `lm()`'s summary additionally hands you the actual coefficients — the intercept (8.11) is the Temperate mean, and `climateTropical` (+15.84) is the Tropical-minus-Temperate difference — information `aov()`'s table doesn't display directly, even though it used exactly the same fit to get its F-value.
+:::
+
+**Guiding question:** If the two functions agree completely on the statistics, why does `aov()` still exist, and when might you reach for it over `lm()`?
+
+## Task 3 — Reading the model's diagnostics
+
+A p-value is only trustworthy if the model behind it satisfies its own assumptions: **linearity**, **normality of residuals**, **homoscedasticity** (constant residual spread), and **independence**. `plot()` on a fitted `lm()` object checks the first three directly.
+
+::: {.callout-important title="📝 Task 3"}
+Run the four standard diagnostic plots on `simple_model` from Task 1. For each panel, say what it's checking and what an acceptable result looks like.
+:::
+
+```{r}
+plot(model)
+
+
+#QQ Residuals shows normality of residuals, as there is an equal variability across residuals
+
+## Residuals vs fitted checks if there is linearity. If there is linearity, the line of the actual residuals should follow the fitted line (dotted line). This does not seem to be the case, so maybe there is not linearity?
+
+## Scale-location check homoscedacity across levels. There is a slight shift from normality, but it does not seem to be that bad
+
+## Residuals vs leverage. This should check independence, but i'm not too sure what this panel actually says about the data, other than mtcam is being pointed out as being different from the rest of the data
+
+```
+
+
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 3"}
+```{r}
+#| label: t3-sol
+#| fig-width: 8
+#| fig-height: 8
+par(mfrow = c(2, 2))
+plot(simple_model)
+```
+
+1.  **Residuals vs Fitted** — checks linearity; the red line should be flat and near zero. Here it drifts downward at high fitted values — a hint the relationship may bend, not just rise in a straight line.
+2.  **Q-Q Residuals** — checks normality of residuals; points should hug the diagonal. Reasonable through the middle, but curving away at both tails.
+3.  **Scale-Location** — another homoscedasticity check; look for an even, flat spread. Broadly flat, no obvious funnel.
+4.  **Residuals vs Leverage** — flags influential points via Cook's distance. `mtcam` stands out repeatedly across all four panels — unsurprising once you know it: Mt Cameroon, one of the wettest places on Earth (~8,000 mm/year), sitting well outside the range everything else was fitted from.
+
+None of this invalidates the model outright, but it's a fair warning that a single straight line, on its own, is a simplification — exactly the kind of simplification adding a second predictor can sometimes fix.
+:::
+
+**Guiding question:** Which one locality shows up as unusual in nearly every panel, and — before removing anything — what would you want to know about it first (recall the "outlier vs. error" distinction from the EDA session)?
+
+# Part B — Does the Effect of Rainfall Depend on Climate Zone?
+
+## Task 4 — Specifying an ANCOVA
+
+Task 1's diagnostics hinted that one global slope might be too simple. **ANCOVA** — one continuous predictor and one categorical predictor together, fitted with the same `lm()` — lets the intercept *and* slope both shift by category, via an interaction term.
+
+::: {.callout-important title="📝 Task 4"}
+Fit `mean_richness ~ Precip * climate`. Look at all four coefficients: which ones shift the intercept, and which one(s) shift the slope? Is the interaction significant?
+:::
+
+```{r}
+
+ancova <- lm(data=gentry_summary, mean_richness ~ Precip*climate)
+
+summary(ancova)
+
+
+#A tropical climate significantly changes the intercept when compared to a temperate climate, and the interaction between tropical climate and precipitation has a significant effect on the slope. 
+
+```
+
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 4"}
+```{r}
+#| label: t4-sol
+ancova_model <- lm(mean_richness ~ Precip * climate, data = gentry_summary)
+summary(ancova_model)
+```
+
+Reading each coefficient: `(Intercept)` (4.96) is the predicted richness for a **Temperate** site (the baseline level) at zero rainfall; `Precip` (0.0025) is the rainfall **slope specifically for Temperate** sites; `climateTropical` (+12.25) is how much higher a Tropical site's *intercept* sits, holding rainfall's effect aside; and `Precip:climateTropical` (+0.00026) is how much **steeper** the Tropical slope is than the Temperate one.
+
+That interaction term is nowhere near significant (p = 0.86) — the two slopes are, statistically, indistinguishable. Both main effects, meanwhile, are strongly significant: rainfall matters, and climate zone matters, essentially independently of one another.
+:::
+
+**Guiding question:** In plain language — not coefficients — what does a non-significant `Precip:climate` interaction tell you about *how* rainfall affects richness in the tropics versus outside them?
+
+```{r}
+#That would mean that rainfall would have an equal effect on the species richness in temperate and tropical regions, so that an increase of 1mm of rain, would results in for example 0.004% increase of species richness in both the temperate and the tropical regions.
+
+```
+
+## Task 5 — Plotting the ANCOVA
+
+::: {.callout-important title="📝 Task 5"}
+Recreate the Task 1 scatterplot, but map `colour` to `climate` so `ggplot2` fits (and draws) a separate line per group.
+:::
+
+
+```{r}
+ggplot(gentry_summary, aes(x=Precip, y=mean_richness)) +
+geom_point(aes(colour=climate)) +
+geom_smooth(method=lm,
+              se=FALSE,
+              linetype=2,
+              linewidth = 1.5,
+aes(colour=climate)) +
+  xlab("Precipitation (mm)") +
+  ylab("Species Richness (mean)") +
+labs(colour="Climate zone")
+
+```
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 5"}
+```{r}
+#| label: t5-sol
+ggplot(gentry_summary, aes(x = Precip, y = mean_richness, colour = climate)) +
+  geom_point(alpha = 0.5) +
+  geom_smooth(method = "lm") +
+  labs(x = "Precipitation (mm)", y = "Mean richness / transect", colour = "Climate zone")
+```
+
+The two lines sit almost parallel — a big, consistent vertical gap between them, but essentially the same steepness. That's the interaction's non-significance, made visible: `climate` shifts the whole relationship up or down; it doesn't visibly bend it.
+:::
+
+**Guiding question:** Does the visual gap between the lines match the size of the `climateTropical` coefficient from Task 4? (Hint: at any given rainfall level, how far apart are the two lines?)
+
+
+```{r}
+
+#The slope is equal for both temperate and tropical, hinting that the coefficients from task 4 are a-o-k
+
+```
+
+## Task 6 — Post hoc contrasts for an interaction
+
+With an interaction in the model, two genuinely different questions need two different `emmeans` tools: *does the slope differ between groups* (`emtrends()`), and *do the (adjusted) group means differ* (`emmeans()`).
+
+::: {.callout-important title="📝 Task 6"}
+Run `emtrends()` on `ancova_model` to compare the two climate zones' rainfall slopes. Then run `emmeans()` to compare their adjusted mean richness. What does each one tell you that the other doesn't?
+:::
+
+```{r}
+
+library(emmeans)
+
+emtrends(ancova, var="Precip")
+#The slope seems to be the same between climates
+
+emmeans(ancova, pairwise ~ climate)
+#The mean is way higher in the tropics
+```
+
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 6"}
+```{r}
+#| label: t6-sol-trends
+library(emmeans)
+emtrends(ancova_model, pairwise ~ climate, var = "Precip")
+```
+
+```{r}
+#| label: t6-sol-means
+emmeans(ancova_model, pairwise ~ climate)
+```
+
+`emtrends()` estimates each zone's slope (Temperate ≈ 0.0025, Tropical ≈ 0.0028 species/mm) and tests whether they differ — they don't (p = 0.86), the exact same test as the interaction coefficient in Task 4, just presented directly as two comparable slopes. `emmeans()` instead compares the two zones' *average predicted richness* (holding rainfall at its mean): 10.5 vs. 23.3 species, a highly significant 12.8-species gap (p < 0.0001) — this is testing the main effect of `climate`, not the interaction.
+:::
+
+**Guiding question:** If someone asked you "does rainfall affect diversity differently in the tropics", which of these two outputs actually answers that — and which answers a different, easily-confused question instead?
+
+```{r}
+
+#This would mean that an increase of precipitation has the same effects in temperate and tropical climates, but tropical climates generally have higher levels of precipitation, and therefore higher richness.
+
+```
+
+## Task 7 — Diagnostics, revisited
+
+::: {.callout-important title="📝 Task 7"}
+Run the same four diagnostic plots on `ancova_model`. Compare the Residuals vs Fitted panel to Task 3's.
+:::
+
+```{r}
+
+plot(ancova); plot(model)
+
+#The scale location i way flatter, which means that by adding the interaction of climate and precipitation has made the model more suited for the tasks.
+
+#The residuals vs fitted is however still really bad
+
+```
+
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 7"}
+```{r}
+#| label: t7-sol
+#| fig-width: 8
+#| fig-height: 8
+par(mfrow = c(2, 2))
+plot(ancova_model)
+```
+
+The downward drift from Task 3 has largely flattened out — adding `climate` absorbed some of the pattern the simple model's residuals were showing. The specific localities flagged as unusual have also shifted: `nosymang`, `perinet`, and `carlosbo` now stand out, rather than `mtcam` — a reminder that "outlier" is relative to a *specific* model, not a fixed property of a data point.
+:::
+
+**Guiding question:** Has adding `climate` fixed the diagnostic concerns entirely, or just changed which pattern (and which points) show up?
+
+# Part C — Do Rainfall and Elevation Interact With *Each Other*?
+
+## Task 8 — Two continuous predictors together
+
+A different kind of question: does rainfall's effect on richness depend on *elevation*, rather than on climate zone? Both predictors are now continuous, which changes how the interaction has to be read.
+
+::: {.callout-important title="📝 Task 8"}
+Fit `mean_richness ~ Precip * Elev`. Try to interpret the `Precip:Elev` coefficient the same way you interpreted Task 4's interaction. What makes it harder this time?
+:::
+
+```{r}
+
+PreEle_model <- lm(data=gentry_summary, mean_richness ~ Precip*Elev)
+
+summary(PreEle_model)
+
+#I don't know why this would be more difficult to interpret? Precipitation still has a significant effect on richness, which elevation on its own doesn't. Precipitation does, however, seem to have a smaller effect the higher up the meassurement is.
+
+
+```
+
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 8"}
+```{r}
+#| label: t8-sol
+cc_model <- lm(mean_richness ~ Precip * Elev, data = gentry_summary)
+summary(cc_model)
+```
+
+The coefficient (`Precip:Elev` ≈ −0.00000078) is a real number with a real sign — negative, meaning rainfall's effect *weakens* somewhat as elevation increases — but there's no "baseline category" to anchor it to, and no natural unit to describe it in (species per mm per metre?). It's also not significant here (p = 0.28). Unlike Task 4's ANCOVA, where each coefficient corresponded to a specific, nameable group, a continuous-by-continuous interaction coefficient describes a *rate of change in a rate of change* — mathematically precise, but nowhere near as easy to narrate in words directly from the table.
+:::
+
+**Guiding question:** Why is it so much harder to say, in one sentence, what `Precip:Elev` "means" compared to how easily you described `Precip:climateTropical` in Task 4?
+
+```{r}
+
+#because elevation only seems to be relevant when taking precipitation into account. Without precipitation elevation itself doesn't have a significant effect on species richness.
+
+```
+
+## Task 9 — Interpreting it with `predict()`
+
+When a coefficient itself resists a one-sentence explanation, generate concrete predictions instead, at values you can picture.
+
+::: {.callout-important title="📝 Task 9"}
+Using `cc_model`, predict `mean_richness` at all four combinations of "low" and "high" rainfall and elevation (use, say, the 10th and 90th percentiles of each). How much does going from low to high rainfall change the prediction — and is that change the same at low elevation as at high elevation?
+:::
+
+```{r}
+
+#predict(
+ # PreEle_model,
+  #newdata = data.frame(
+   # richness = gentry_summary$mean_richness,
+    #precipitation = quantile(gentry_summary$Precip, c(0.1, 0.9)),
+    #elevation = quantile(gentry_summary$Elev, c(0.1, 0.9))))
+
+
+#This doesn't work but i can't figure out why
+```
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 9"}
+```{r}
+#| label: t9-sol
+precip_lohi <- quantile(gentry_summary$Precip, c(0.1, 0.9), na.rm = TRUE)
+elev_lohi   <- quantile(gentry_summary$Elev, c(0.1, 0.9), na.rm = TRUE)
+
+pred_grid <- expand.grid(Precip = precip_lohi, Elev = elev_lohi)
+pred_grid$predicted_richness <- predict(cc_model, newdata = pred_grid)
+pred_grid
+
+```
+
+At low elevation (50 m), moving from dry (875 mm) to wet (4,000 mm) raises predicted richness from about 15.0 to 28.4 — a jump of **13.4 species**. At high elevation (1,790 m), that same move only raises it from about 17.0 to 26.2 — a jump of just **9.2 species**. Rainfall still helps at both elevations, but it helps noticeably less up high — exactly what that small negative interaction coefficient was describing, just far easier to grasp as four concrete numbers than as one coefficient.
+:::
+
+**Guiding question:** That 13.4-vs-9.2 gap looks real on paper — but Task 8's p-value for the interaction was 0.28. Given that, how much would you trust this specific gap if you saw it in a new, independent dataset?
+
+## Task 10 — Visualising a continuous × continuous interaction
+
+A single fitted line can't show an interaction between two continuous predictors — you need either several lines (slices through one predictor at fixed values of the other) or a full 2D surface.
+
+::: {.callout-important title="📝 Task 10"}
+a) Plot predicted richness against `Precip`, as three separate lines for elevation at its 10th, 50th, and 90th percentiles. b) Then plot a filled contour of predicted richness across the full `Precip` × `Elev` grid.
+:::
+
+```{r}
+
+#We have neither been taught how to use grids, expand grids, or quantiles so i have no chance of doing this without just copying your code
+
+#Please don't make tasks which requires us to have expertize in code and functions we have not been taught
+
+
+```
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 10"}
+```{r}
+#| label: t10-sol-slices
+elev_levels <- round(quantile(gentry_summary$Elev, c(0.1, 0.5, 0.9), na.rm = TRUE))
+precip_seq  <- seq(min(gentry_summary$Precip, na.rm = TRUE),
+                    max(gentry_summary$Precip, na.rm = TRUE), length.out = 100)
+
+slice_grid <- expand.grid(Precip = precip_seq, Elev = elev_levels)
+slice_grid$predicted <- predict(cc_model, newdata = slice_grid)
+slice_grid$Elev_label <- factor(paste0(slice_grid$Elev, " m"), levels = paste0(elev_levels, " m"))
+
+ggplot(slice_grid, aes(x = Precip, y = predicted, colour = Elev_label)) +
+  geom_line(linewidth = 1) +
+  labs(x = "Precipitation (mm)", y = "Predicted mean richness",
+       colour = "Elevation\n(10th/50th/90th pct)")
+```
+
+```{r}
+#| label: t10-sol-contour
+contour_grid <- expand.grid(
+  Precip = seq(min(gentry_summary$Precip, na.rm = TRUE), max(gentry_summary$Precip, na.rm = TRUE), length.out = 60),
+  Elev   = seq(min(gentry_summary$Elev, na.rm = TRUE), max(gentry_summary$Elev, na.rm = TRUE), length.out = 60)
+)
+contour_grid$predicted <- predict(cc_model, newdata = contour_grid)
+
+ggplot(contour_grid, aes(x = Precip, y = Elev, z = predicted)) +
+  geom_contour_filled() +
+  labs(x = "Precipitation (mm)", y = "Elevation (m)", fill = "Predicted\nrichness")
+```
+
+The three slice-lines are close to parallel, with only a slight fan as elevation rises — visually, the same "weak interaction" story as Task 9's numbers. The contour bands run mostly as vertical stripes (richness tracks rainfall above all else), bending only slightly as you move up the elevation axis.
+:::
+
+**Guiding question:** If the interaction had been strong instead of weak, how would the slice plot's three lines, and the contour plot's bands, each look different from what you see here?
+
+## Task 11 — One more diagnostics check
+
+::: {.callout-important title="📝 Task 11"}
+Run the four diagnostic plots on `cc_model`. Has adding `Elev` (and its interaction with `Precip`) changed anything compared to Task 3's simple model?
+:::
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 11"}
+```{r}
+#| label: t11-sol
+#| fig-width: 8
+#| fig-height: 8
+par(mfrow = c(2, 2))
+plot(cc_model)
+```
+
+Almost unchanged from Task 3 — the same downward drift in Residuals vs Fitted, and `mtcam` still the standout point in every panel. Unlike `climate` in Task 7, adding `Elev` hasn't meaningfully improved the model's behaviour — a first, visual hint of what Task 12's model comparison will confirm with numbers.
+:::
+
+```{r}
+
+#Adding precip and elev interaction has changed scale location a bit, but assumption errors are still present in both scale location and residuals vs fitted
+
+```
+
+**Guiding question:** Task 7's diagnostics improved once `climate` entered the model; Task 11's barely moved after adding `Elev`. What does that difference suggest about which of the two predictors is doing more real work?
+
+```{r}
+
+#This suggests that climate is has a larger effect on richness than does elevation. Probably because climate itself contains many more factors than for example elevation which is only one factor
+
+```
+
+# Part D — Which Model Actually Wins?
+
+## Task 12 — Capstone: comparing every model on equal footing
+
+Across this practical you've fitted rainfall alone, climate alone, an ANCOVA (with and without its interaction), a continuous-by-continuous model, and could still try combining everything additively. **AIC** lets you compare all of them at once, penalising unnecessary complexity rather than rewarding it blindly.
+
+::: {.callout-important title="📝 Task 12"}
+Fit these seven models on the same complete rows of data, and compare their AIC and R²: `Precip`, `climate`, `Precip*climate`, `Precip+climate`, `Precip*Elev`, `Precip+Elev`, and `Precip+climate+Elev`. Which wins? What does that tell you about the original hypothesis?
+:::
+
+```{r}
+
+#The model with Precip+Climate+Elev has the highest AIC and R2 value, which suggests that this model performs the best compared to the other models. Capturing 54% of variance is quite impressive for a model based on ecological systems
+
+```
+
+::: {.callout-tip collapse="true" title="💡 Live-coding solution — Task 12"}
+```{r}
+#| label: t12-sol
+gs <- gentry_summary |> filter(complete.cases(pick(mean_richness, Precip, Elev, climate)))
+
+model_list <- list(
+  "Precip"               = lm(mean_richness ~ Precip, data = gs),
+  "climate"              = lm(mean_richness ~ climate, data = gs),
+  "Precip*climate"       = lm(mean_richness ~ Precip * climate, data = gs),
+  "Precip+climate"       = lm(mean_richness ~ Precip + climate, data = gs),
+  "Precip*Elev"          = lm(mean_richness ~ Precip * Elev, data = gs),
+  "Precip+Elev"          = lm(mean_richness ~ Precip + Elev, data = gs),
+  "Precip+climate+Elev"  = lm(mean_richness ~ Precip + climate + Elev, data = gs)
+)
+
+tibble(
+  model = names(model_list),
+  AIC   = map_dbl(model_list, AIC),
+  R2    = map_dbl(model_list, ~ summary(.x)$r.squared)
+) |> arrange(AIC)
+```
+
+The best-supported model is the fully **additive** `Precip + climate + Elev` (AIC ≈ 1303, R² ≈ 0.55) — and note that `Precip + climate` (no interaction) already narrowly beats `Precip * climate` (with it), consistent with Task 4's non-significant interaction: the extra parameter wasn't earning its keep. Elevation on its own adds little (`Precip + Elev` barely beats `Precip` alone), but it does contribute a small, genuine improvement once climate zone is already accounted for.
+:::
+
+**Guiding question:** Pulling everything in this practical together — does the evidence support treating rainfall's effect on diversity as *different* inside versus outside the tropics? In one sentence, what's the best-supported explanation for what drives richness across these 197 forest transects?
+
+```{r}
+
+#Elevation barely has any effect, when compared to rainfall and climate as single variabels, of which climate has the highest AIC and R2 values and therefore is the best supported explanation for richness.
+
+```
+
+
+# Looking back
+
+Twelve tasks, one accumulating model. A short recap of the thread running through all of them:
+
+- **`lm()` and `aov()`** are one machine wearing two labels — useful to know when reading someone else's code that only uses one of them.
+- **An ANCOVA's interaction coefficient** has a natural narrative (a group-specific change in slope); **a continuous × continuous interaction coefficient** doesn't — which is exactly why `predict()`, not the raw table, became the tool for interpreting Part C.
+- **`emtrends()`** and **`emmeans()`** answer genuinely different questions about the same interaction model — mixing them up is an easy, common mistake.
+- **Diagnostics are relative to a specific model** — the same locality (`mtcam`, then `carlosbo`) moved in and out of "unusual" purely because the model around it changed.
+- **A non-significant interaction, confirmed by AIC preferring the simpler model, is itself a finding** — not a failed analysis. Sometimes two predictors really do just add up.
