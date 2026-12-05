@@ -1,0 +1,635 @@
+---
+title: "Forest Bird Diversity in Fragmented Landscapes: Exam Practice"
+author: "Markus Holst"
+date: 18-10-2026
+lang: en-GB
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    code-tools: true
+    code-copy: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  warning: false
+  message: false
+---
+
+```{=html}
+<!--
+HOW TO USE THIS TEMPLATE
+=========================
+This is a skeleton, not a finished report. Every section below tells you
+WHAT belongs there and WHY, but none of it does the thinking for you.
+Replace the italic prompts with your own text, and the commented-out code
+chunks with your own code. Delete prompts once you've addressed them so
+the final rendered document reads as a clean, standalone piece of work.
+-->
+```
+
+## Introduction
+
+*In 2-4 sentences, introduce the system: forest fragmentation, patch characteristics, and livestock grazing as drivers of bird diversity in Victoria, Australia. End with one sentence stating the specific question your analysis addresses.*
+
+#Introduction Answer
+
+#As Australian forest patches become isolated, there is a risk that abundance and diversity of native birds dependent on these old habitats decrease.A larger area of land usually correlates to a higher diversity, due to a higher potential habitat diversity. This is, howver, not always the case, as the duration of isolation aswell as altitudal locality, and relative distance of other patches from and to which migration can occur, also has a major impact on diversity. In addition to this, the intensity of grazing may also have an effect, by reducing the amount of woody plants, reaching a habitually suitable status. This analysis will try to come closer to an answer to the question of which effect grazing, altitude, years of isolation and the distance to other patches as well as the area of individual patches have on the species abundance and richness of a forest patch.
+
+
+### Hypothesis
+
+*State your hypothesis as a chain of reasoning (mechanism), not just a predicted direction. Separate the hypothesis (the "why") from the prediction (the "what you expect to see in the data") so your reader can evaluate the logic, not just the result.*
+
+> **Hypothesis:** 
+
+```{r}
+#Bird abundance would be positively correlated to a higher area, simply due to more space for the birds, as well as a larger area in which different types of habitats can exist. Abundance is, however, also dependent on other biotic and abiotic factors such as the grazing intesity, which would likely decrease abundance, and the altitude at which the patch lies. Higher altitudes usually supports fewer plants, and thus supports fewer animals. Another factor is the years of isolation. This could go two ways. If a large patch with a high richness was isolated a long time ago, this patch could be thriving due to a sufficient gene flow and niche diversity. A less rich patch which was isolated, would however expectedly have a lower diversity due to factors such as inbreeding, niche loss or domination through competiton over ressources. This could be subverted via migration from nearby patches, which is why this factor is also important to keep in mind.*
+
+```  
+  
+
+ **Prediction:** 
+
+```{r} 
+#If we in fact see that richness/abundance are generally higher in large low-altitude areas, close to other patches with a low grazing pressure, then this would support the hypothesis. As years of isolation depends on the state of the area at the beginning of isolation, this is much harder to factor in.*
+
+```
+
+
+## Data Exploration
+
+### Load packages and data
+
+```{r}
+#| label: setup
+library(tidyverse)
+library(readr)
+library(GGally)
+library(performance)
+library(see)
+library(car)
+library(broom)
+library(MuMIn)
+library(ggplot2)
+
+
+# ...
+
+#I first load the dataset using read_csv
+birds <- read_csv("forest.birds.csv")
+#Thereafter i use the str to look at the structure of the data, and locate any characters hiding in columns that should be numerical. 
+str(birds)
+#There seems to the no characters in numerical columns
+
+#Checking the class of the two columns which seem unclear
+class(birds$year.of.isolation)
+class(birds$grazing.intensity)
+
+#As adviced in the metadata, grazing is converted to a factor
+birds$grazing.intensity <- as.factor(birds$grazing.intensity)
+
+
+```
+
+*Before writing any code below, make sure you've read `forest_birds_metadata.txt` in full — including the data-cleaning and ecological notes at the end. Summarise here, in your own words, what each variable you plan to use represents and what data type it is (continuous, count, categorical).*
+
+```{r}
+#Abundance is a continious data type, representing the average amount of birds found in a 20 minute counting
+
+#Area is continious and describes the area of a patch meassured in hectares. Should be log-transformed before used in any meaningful modeling
+
+#Distance near is the distance in km to the nearest isolated forest patch. This is continious
+
+#Distance larger is the distance in km to the neares patch which is above 100 Ha. Also continious
+
+#Years isolated is a discrete unit of years since the patch was isolated 
+
+#Grazing is a categorical scale from 1 to 5, describing the grazing intensity in the patch. The unit type is a factor
+
+#Altitude is a continious unit, describing the altitude of the patch in meters above sea level
+
+#Years isolation describes the year in which isolation of the patch started. The type of unit is not stated, but it seems to be numerical when using the class() function
+
+```
+
+
+### Response variable
+
+*Examine the distribution of your response variable (e.g. species richness). Is it a count? Are zeros common? Does its spread suggest a particular family/distribution for later modelling?*
+
+```{r}
+#| label: explore-response
+
+#Visualizing the abundance variable
+hist(birds$abundance)
+#The data seems a little bit right-skewed, although only a slight bit. This might suggest a gamma distribution would be fitting.
+
+#Checking the variance and mean of the response
+var(birds$abundance)
+mean(birds$abundance)
+
+#Checking for normality using a shapiro test
+shapiro.test(birds$abundance)
+#Abundance does not have normality distribution
+
+#Checking the unit class of abundance
+class(birds$abundance)
+
+#Checking if zeroes are present
+any(birds$abundance==0)
+
+#Checking if NA's are present
+is.na(birds$abundance)
+
+#As the abundance variable contains continious values, a poisson distribution would not be suitable. In addition, binomial does not make sense at all, as there are many more outcomes than simply two.
+
+#I try to make a histogram of the log transformed data, to see if it also has right-skewdness which would suggest a gamma distribution.
+
+hist(log(birds$abundance))
+
+#Abundance on the log-scale seems, if anything, to be left skewed. I make a choice, which might be wrong and might haunt me later, to use the gamme distribution.
+
+#I would suggest using a gamma distribution as the response variable is continious and only contains positive values. Gamma also works on right-skewed data, which is the case for abundance.
+
+# hist(...) / ggplot(...) 
+```
+
+### Predictors
+
+*Examine the distribution/range of each predictor you plan to use. Look for outliers or unusual observations.*
+
+```{r}
+#| label: explore-predictors
+
+#To find the distribution for the predictors, i use the range() function, as this gives the max and minimum values.
+
+range(birds$patch.area)
+range(birds$year.of.isolation)
+range(birds$dist.nearest)
+range(birds$dist.larger)
+levels(birds$grazing.intensity)
+range(birds$altitude)
+range(birds$yrs.isolation)
+
+
+#To spot if there are any wild outliers in the data, i choose to make plots of the response value in respect to all of the potential predictors.
+plot(birds$abundance ~ birds$patch.area)
+plot(birds$abundance ~ birds$year.of.isolation)
+plot(birds$abundance ~ birds$dist.nearest)
+plot(birds$abundance ~ birds$dist.larger)
+plot(birds$abundance ~ birds$grazing.intensity)
+plot(birds$abundance ~ birds$altitude)
+plot(birds$abundance ~ birds$yrs.isolation)
+
+
+#There seems to be a singular outlier in the predictor describing the distance to the nearest other patch. Now, this is still data, and in theory it is still valuable. I choose, however, to filter it out as it has both a high abundance value and a high dist.nearest value, and therefore could potentialy skew analysis of data to an unreasonable amount for a single datapoint.
+
+#I filter out values above 700, as the lowest value in the dist.nearest prediction is around 650, and the datapoint i want gone is around 1400. I do this in a new dataframe, so i always have the base data to come back to and check.
+
+birds_clean <- birds[!(birds$dist.nearest>700),]
+
+#I then check if the data point is gone, using the range function
+
+range(birds_clean$dist.nearest)
+
+#The outlier is now gone
+
+#The patch area also has two visual outliers, but the txt file explicitely states that abundance scales logarithmically with patch area. I therefore try to see if there are still outliers on the log scale
+
+plot(log10(birds$abundance) ~ log10(birds$patch.area))
+
+#The outliers are still spotable, but they now seem much more in line with the rest of the data. I therefore choose to add this to the clean data set and keep them in
+
+birds_clean$log.patch.area <-log10(birds_clean$patch.area) 
+
+```
+
+### Covariance and collinearity
+
+*Explore relationships between your response and each predictor, and between predictors themselves. Flag any pair of predictors that may be collinear or that may represent the same underlying process rather than independent ones.*
+
+```{r}
+#| label: covariance
+#To check if there is predictor-predictor collinearity or between predictors and the response, i use the ggpairs function. This function functions like the pairs function from base r, making one big plot containing smaller plots which show interactions between every predictor with other predictors as well as the respone. ggpairs, however, also give a value for covariance which saves me a lot of work, as i don't have to make a cor() for every predictor with every possible predictor and the response. 
+
+ggpairs(birds_clean)
+
+#There seems to be a moderate correlation between the years of isolation and the abundance of birds, with a variance inflation value (VIF) of 0.493, aswell as a very strong correlation between the patch area and the abundance. I use cor.test() now to see if these correlations differs significantly from 0
+
+cor.test(birds_clean$yrs.isolation, birds_clean$abundance)
+cor.test(birds_clean$patch.area, birds_clean$abundance)
+
+#With a p-value of 0.0001322 for yrs.isolation and a much much smaller p-value (1.311e^-10) the correlations are very much significant.
+
+#This would be a problem if the covariance was between two predictors, and should maybe be left out. When the covariance, like in this example, is between a predictor and the response it would not be smart to leave out the predictor, as the covariance in this case tells that there is a lot of information about the response, related to that predictor. I therefore keep both patch.area and yrs.isolation
+
+#I checked the birds_clean dataset and after log-transformation it now includes negative values for the patch.area predictor. This happens due to log transformation of values below 1. Negative areas are of course imposible, and could maybe create problems. I test if the correlations are still there if i remove the data. If they are not, i keep the negative values out, but if the correlation is still there, i conclude that it is okay to leave them in to retain as many data points as possible.
+
+birds_clean<- birds_clean[!(birds_clean$log.patch.area<0),]
+
+ggpairs(birds_clean)
+
+#Even with the negative values removes, i find a strong correlation. I try to remove the 0 values and see if the correlation persists
+
+birds_clean <- birds_clean[!(birds_clean$log.patch.area==0),]
+
+
+ggpairs(birds_clean)
+
+#There is still a strong correlation. Because there is a strong correlation between patch.area and abundance, no matter if it includes 0's or negative values or not, i choose to include all patch.area data again. This is to include the otherwise deleted data of the predictors other than patch.area in the rows where patch.area was either negative or 0. I do this to have as much original data in my modelling as possible, to make the model as powerful as possible.
+
+birds_clean <- birds[!(birds$dist.nearest>700),]
+birds_clean$log.patch.area <- log10(birds_clean$patch.area)
+
+# pairs(...) / cor(...) / GGally::ggpairs(...)
+```
+
+### Data quality checks
+
+*Note here: missing values, excess zeros, any observations that look like they don't belong, and how you plan to handle them (and why).*
+
+```{r}
+
+
+#Well, other than the covariance between yrs.isolation and abundance, and patch.area and abundance i don't really see anything that could warrant issues. And these correlation, as explained earlier, are not an issue as they occur between predictor and response.
+
+#The only thing that worries me is that i have chosen a gamma-model. This seems to be the correct choice, as the abundance data is continious, positive and skewed, although it was only slightly right-skewed.
+
+#Zeroes and negative values have already been "handled", by recognising that the covariance occures even if zeroes and negative patch.area values are removed. I therefore chose to keep them in, and thereby retain information from the other predictors in the same rows.
+
+
+
+```
+
+## Model Planning
+
+*Before fitting anything, decide and justify:*
+
+- *Expected shape of the relationship (linear? non-linear? interaction terms?)*
+
+```{r}
+#In my model i'd want to include the predictors grazing intensity the predictors: grazing.intensity, dist.nearest, dist.larger, log.patch.area and altitude. 
+
+# I expect the response-variable (abundance of birds) to fall pretty linearily with grazing at low intensities, as these are categorical steps, which i expect to have a negative impact on the ability of plants to reach a size suitable for birds to utilize as habitats. The distance to other sites, as well as the distance to larger sites, i expect to have an exponential effect on the abundance, as well as the interaction between these two. This is because i expect distance between sites has a big impact on whether migration and foraging overlap happens between the sites, as well as geneflow which makes healthier birds, which can then get more offspring and live longer. At higher intensitites of grazing, i expect to see a more exponential drop in bird species, as the metadata explains that these conditions, often lead to good conditions for Manorina melanocephala, which makes the habitat completely unsuitable for most other insectivore species, due to aggresive behaviour.
+
+#The log.patch.area i expect to have the highest effect on abundance of birds, due to it creating a larger are in which more birds can live, as well as creating more different habitats for different niches.
+
+#The altitude i expect to make abundance fall linearily as altitude rises. This is because higher altitudes would make it more difficult for birds to survive, due to temperature changes, meaning each bird needs more food. Higher altitudes often have less food, due to the temperature limiting plant growth. Combined this means that higher altitudes have less food, but birds living there need more. As such, fewer birds pr. area in a high altitude plot.
+
+#I expect years of isolation and patch area to both have exponentially positive effects on abundance. Years of isolation possibly creates more variation in the habitat as it change with time and processes which occur in the space. This might create more and more places for different birds and abundances of birds to live. Patch area in kind of the same way gives rise to more different types of habitats, and more space could also lead to less intense competition in the habitat.
+
+
+#Even though i expect each predictor to act in different ways (Exponential or linear), if they were simply put up against the response on a normal plot, the fact that i plan to actually use several predictors together in a model makes this a different case. I plan on using a gamma-distribution which makes use of a log-link, which means that the model will look exponential
+
+```
+
+- *Likely distribution family given what you found in Data Exploration*
+
+```{r}
+
+#As the response-variable is not normaly distributed, consists of only positive continious values and is right skewed, i have decided to go with the gamma distribution. One could theoretically also log-transform the abundance variable, but that comes with the risk of changing the variance, error distribution or any other variable that the distribution family might take into account, when making the model. The gamma-distribution is specifically built for positive, continuous, right skewed data.
+
+```
+
+- *Which assumptions this model type makes, particularly about the residuals, and how you will check them*
+
+```{r}
+
+#I plan do construct a GLM to look at abundance of birds as the response variable, and using patch.area, grazing intensity, dist.nearest, dist.larger, altitude and yrs.isolation as predictors. I don't use years of isolation, as it essentially gives the same information as yrs.isolation.
+
+#A glm takes the assumed linearity from a lm and combines it with an exponential error distribution. In my model i've chosen to use a gamma-distribution as my error model, due to the response variable being continious, only containing positive values, and being visible right-skewed when plotting. A glm also takes into account that the variance of the mean of the response variable might not always have a one unit increase pr. unit increase of predictor. This is taken account for as it is built into the distribution chosen.
+#The gamma-distribution which i use has an exponential error distribution, saying that the variance of the response variable mean has a relationship of ^2. Said mathematically: var(Y) = m^2, where Y=the response, var=variance and m=the mean of the response. The glm thus doesn't use an identity-link but instead a log-link
+
+#Like a lm, a glm also needs to fulfil some basic requirements. Data used in the model must be independent from each other. I don't have a surefire way to test this requirement, but have to trust that data is gathered in a suitable manner. The model should also show homoscedacity in respect to its residuals. This means that there must be no overrepresentation or underrepresentation of one residual variation values. They should be the same, inside of a reasonably confidence interval. Residuals also need to be normally distributed. To test this i'll plot my model. Since it's a gamma-distribution model, using a log-link, i'll be aware that plot-axis will be on the log-scale. As i'm using a glm, i also plan to identify over- or underdispersion of the variance.
+
+```
+
+## Methods
+
+*Describe, in prose, what you actually did: software/package versions, model structure, and how you will extract the relevant estimate(s) from the model output to evaluate your hypothesis.*
+
+```{r}
+
+#I used Rstudio, which gives a UI which allows for more effective effective use of R. I used the read.csv function from the tidyr package, to load my csv file as a dataframe from which i could extract data. I used the var and mean functions to find the mean and the variation of the response variable (abundance), and plotted the response variable as a histogram, to visualy identify skewdness of data. I then used the range function, to find the max and minimum values present in the response. 
+
+#To check for outliers i used plots and the boxplot.stats()$out, for my predictors, which combined let me identify outliers. These were removed
+#Patch.area was converted to log scale, and what was at first outliers were no longer outliers, and were therefore left in.
+
+#To look for correlations i used the GGally package, from which i used the ggpairs function. This let me compare variance inflation factors between predictor-predictor and predictor-response.
+
+#I then planed my model, which is going to be a glm using the gamma-distribution, as the response value is continious, positive and right skewed, using a log-link and thus exponential distribution. I plan to include interactions between my predictors. 
+
+#I plan on using the plot function to check for homoscedacity and normality of residuals, as well as using the deviance function to check for dispertion, once i have my model.
+
+#I'll use an anova test to test whether my model with interactions is statistically different from a model using the same predictors but no interactions.  
+
+#I'll use the vif function from the car package to check for multicollinearity.
+
+#In the end i'll use a dredge tabel to find AIC values of the model with different predictors and interactions, to rank the models, and find the one which explains the most variation, using fewest parameters.
+
+#once i've isolated the best model, i'll use the models for predictions using the predict function
+#I'll then use this prediction to create a plot, which visualises how the predictors affect bird abundance in a site.
+
+```
+
+
+
+### Model specification
+
+*Present the model in words AND in mathematical notation, e.g.:*
+
+$$
+\text{richness}_i \sim \text{Poisson}(\lambda_i), \quad
+\log(\lambda_i) = \beta_0 + \beta_1 \cdot \text{patch\_area}_i + \dots
+$$
+
+```{r}
+
+# In mathemathical notation i believe this is how it would be presented, although i am not entirely sure 
+#Abundance_i ~ Gamma(λ), log(λ_i) = β_0 + β1*log.patch.area_i + β1*dist.nearest_i + β1*dist.larger_i + β1*grazing.intensity_i + β1*altitude_i + β1*yrs.isolation_i + β1*(log.patch.area_i*dist.larger_i) + β1*(altitude_i*grazing.intensity_i) + β2*log.patch.area_i + β2*dist.nearest + .......
+
+#What the first parts of this notation means in words is that the mean (λ) response value (abundance of counted birds), when a given site (i) taken randomly from a gamma distribution is found on the log scale (log(λ_i)).
+
+#This log(λ_i) is calculated by first taking the β_0, which is the point at which all predictors are set to their reference point (intercept), and adding one by one the predictors multiplied by the β_1, which gives the slope of the regression, at that specific predictor value. By doing this for every predictor and continuing on and on for β2, β3, β4 and so on and on until all values of the predictors are accounted for, the model is able to account for the effect of every predictor and interactions of predictors on the response value
+```
+
+```{r}
+#| label: fit-model
+
+# I make two models. One where i include the interactions i expect there to be, as well as another model without these interactions. I then compare the models in an anova to determine if the interactions are needed.
+
+model <- glm(abundance ~ log.patch.area + dist.nearest + dist.larger + grazing.intensity + altitude + yrs.isolation + log.patch.area*dist.nearest + log.patch.area*dist.larger + altitude*grazing.intensity, data = birds_clean, family=Gamma(link="log"))
+
+model_no_int <- glm(abundance ~ log.patch.area + dist.nearest + dist.larger + grazing.intensity + altitude + yrs.isolation, data = birds_clean, family=Gamma(link="log"))
+
+anova(model,model_no_int, test="F")
+
+#By running my anova i found that there wa no significant difference between by models with and without interactions (p=0.611), and i therefore choose not to include interactions in my model going forward.
+
+plot(model_no_int)
+
+#As i'm using a GLM i also make sure to check for dispersion. As i'm using a gamma model, this estimate is already included and can just be extracted
+
+summary(model_no_int)$dispersion
+
+
+
+#The results of the dispersion tests, gives a value of 0.23. In a poisson or binomial model this would signify underdispersion. In a gammamodel, however, this means that the coefficient of variance is equal to sqrt(0.23), giving a value of the spread around the mean of 0.48, which is a pretty good value for a gamma model.
+# model <- glm(..., family = ..., data = birds)
+```
+
+## Model Validation
+
+*Check the assumptions you identified above. Confirm the model explains meaningfully more variation than a null (intercept-only) model.*
+
+```{r}
+#| label: validate-model
+
+
+#I first create a null-model, with only intercept.
+
+null_model <- glm(abundance ~ 1, data=birds_clean, family=Gamma(link="log"))
+
+anova(null_model, model_no_int, test="Chisq")
+
+#The null model has a residual deviation of 30.398, whilst my model containing predictors only has 11.898. This results in a p-value of 1.581e-13, signifying that the model containing predictors is vastly better.
+
+#I check the performance of the model using the check_model function from the performance package
+
+check_model(model_no_int)
+
+#I check for collinearity using the vif function
+
+vif(model_no_int)
+
+
+#Other than just moving forward with the model i created in the beginning, i want to confirm that the model is actually better, than models containing fewer predictors. I therefore use the dredge function to review models containing different predictors, and rank them by their AICc values, to find the best model.
+
+model_no_int <- update(model_no_int, na.action=na.fail)
+
+review_table <- dredge(model_no_int)
+
+review_table
+
+#The ranking of tables shows that the model with the lowest AICc contain only the predictors log.patch.area and grazing.intensity. I go forward using this model, but also just for the sake of it, compare this new model with the model containing all predictors, using an anova
+
+model_best <- glm(abundance ~ log.patch.area +  grazing.intensity, data = birds_clean, family=Gamma(link="log"))
+
+anova(model_no_int, model_best)
+
+#The anova shows that the two models are almost identical, as it returns a p-value of 0.988. This was expected, as the AICc ranking from before, essentially showed, that all the added predictors, expect for log.patch.area and grazing.intensity, added basically nothing. The model containing only these two predictors, and the ones containing them all would therefore not be that different.
+
+#To summarise: The model with only log.patch.area and grasing.intensity explains basically as much variation as the model with all the other predictors as well, but it uses much fewer parameters. This makes it superior, which is why i will use this model going forward and in my predictions later
+
+# performance::check_model(model)
+# anova(null_model, model, test = "Chisq")
+```
+
+*Summarise in 2-3 sentences whether the model is adequate, and note any caveats.*
+
+```{r}
+
+#The model is not perfect, as it has slight violations when it comes to homoscedacity, as can be seen when using the plot() function on the model. I have also thought, that maybe it would be smart to not include dist.larger and dist.nearest, as there is both an overlap in information, and it also could violate the assumption of independence of data. Other than that, the model does however seem fit when it comes to dispersion and vif, and it is important to remember that no model will ever be perfect. 
+
+```
+
+## Results
+
+*Present only the output relevant to your hypothesis. Favour effect sizes and their uncertainty over p-values alone — a reader should come away knowing the magnitude of the effect, not just whether it was "significant".*
+
+```{r}
+#| label: results-table
+
+#Using the tidy function I generate a table containing the effect sizes of the different predictors. As i'm using a model using a distribution with a log-link, i make sure to add exponentiate=TRUE. I do this on the model containing all predictors, just to show exactly how little an effect the predictors other than the two majors one have, and why the model with only area and grazing is basically just as good.
+
+result_tabel_no_int <- tidy(model_no_int, conf.int = TRUE, exponentiate=TRUE)
+
+result_tabel_no_int
+
+
+#The predictor which has the largest effect on the abundance of birds, seems to be the area size of the patch. With an estimate of 1.62, this signifies a 62% increase of the abundance of birds, pr. unit increase of the log.patch.area. As this is on the log10 scale, this actually means that for every tenfold increase of area, the abundance of birds counted increases by 62%, when other predictors are kept at their mean. With a p-value of p=6.11e^-09, this seems fairly certain, and with a fairly tight confidence interval of 1.26 to 2.07, this further verifies this effect size.
+
+#Other predictors seem to have a fairly low effect on abundance of birds, expect for grazing, which has a negative impact on the abundance of birds, when grazing occurs at a heavy intensity. At a heavy intensity, the model predicts that the effect size (the coefficient) will be 0.36, when other predictors are kept at their mean, signifying that heavy grazing will result in around 63% fewer birds counted in an area. These low effect sizes was exactly what was predicted when ranking the models. I will therefore use the model containing only log.patch.area and grazing.intensity when making predictions.
+
+
+# broom::tidy(model, conf.int = TRUE)
+```
+
+```{r}
+#| label: results-figure
+
+#The information from the task before is visualised by making a plot
+
+#I first create a vector containing the labels i want to use for my predictors in the plot
+
+labels_plot <- c(plot_labels <- c(
+  "log10 patch area",
+  "Grazing: less than average",
+  "Grazing: light",
+  "Grazing: moderately heavy",
+  "Grazing: heavy",
+  "Years since isolation",
+  "Distance to larger patch",
+  "Distance to nearest patch",
+  "Altitude"
+))
+
+#I then create objects containing the confidence intervals and the estimates of coefficients in my model. Those that are presented in the previous section
+
+confidence <- confint(model_no_int)
+estimates <- coef(model_no_int)
+
+#I then make sure that only the data where an effect has occured is included. I therefore exclude the intercept data
+
+Wanted <- names(estimates) != "(Intercept)"
+
+estimates <- estimates[keep]
+confidence <- confidence[keep, ]
+
+#I then plot this
+
+plot(
+  estimates, 1:length(estimates),
+  xlim = range(confidence),
+  yaxt = "n",
+  ylab = "",
+  xlab = "Model estimate with 95% confidence interval",
+  pch = 19
+)
+
+segments(
+  confidence[, 1],
+  1:length(estimates),
+  confidence[, 2],
+  1:length(estimates)
+)
+
+abline(v = 0, lty = 2)
+
+axis(
+  2,
+  at = 1:length(estimates),
+  labels = plot_labels,
+  las = 1
+)
+
+abline(v = 0, lty = 2)
+
+axis(
+  2,
+  at = 1:length(estimates),
+  labels = labels_plot,
+  las = 1
+)
+
+
+
+#The plot visualises what i explained. Grazing of heavy intensity drastically reduces counted birds, whilst the area size positively affects the amount of birds counted. Other predictors do also have an effect, but this effect is relatively small when compared to grazing and area. The x-axis shows the confidence interval. As the other predictors have a relatively small effect, i go on to make my predictions using only the model with area and grazing predictors.
+
+# ggplot(...) 
+```
+
+### Predictions
+
+*Optional but encouraged: generate model predictions across the range of your key predictor(s), holding others at sensible values, to illustrate the estimated effect visually.*
+
+```{r}
+#| label: predictions
+
+#To make a prediction on the bird abundance, and how it is affected theoretically by grazing and area above max sizes actually meassured, i first create a grid containing the pattern of area size, using the maxmium and minimum sizes, and extrapolate that with length.out. I then add the different levels of grazing intensities.
+
+newdata <- expand.grid(log.patch.area=seq(min(birds_clean$log.patch.area),
+                                          max(birds_clean$log.patch.area),
+                                          length.out=500),
+                       grazing.intensity=levels(birds_clean$grazing.intensity)
+                       )
+
+
+#I make the predictions using the predict function. As i'm using a gamma-model i use type="link" instead of "response".
+
+prediction <- predict(model_best, newdata=newdata, type="link", se.fit=TRUE)
+
+#Now that i have my predictions, I can start thinking about visualising the predictions via a plot. First i create an object containing the confidence interval of my model, calculated from my model residuals.
+
+confint<- qt(0.975, df.residual(model_best))
+
+#Next i create lower and upper limits of the ribbon which will go in my plot, to show my confidence interval around my model line.
+
+newdata$fit <- exp(prediction$fit)
+newdata$lower <- exp(prediction$fit-confint*prediction$se.fit)
+newdata$upper <- exp(prediction$fit+confint*prediction$se.fit)
+
+#I now plot the data using ggplot, keeping abundance of bird on the y-axis, the area size on the x-axis and making different lines for each intensity of grazing. This will hopefully easily visualise how grazing intensity in different sizes of plots, will affect expected abundance of birds counted in those plots.
+
+ggplot(newdata, aes(x = log.patch.area, y = fit,
+                    colour = grazing.intensity, fill = grazing.intensity)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2, colour = NA) +
+  geom_line(linewidth = 1) +
+  labs(x = "Habitat area (log10 scale)",
+       y = "Predicted average bird count",
+       colour = "Grazing intensity",
+       fill = "Grazing intensity") +
+  theme_classic()
+
+
+# newdata <- expand.grid(...)
+# predict(model, newdata, type = "response", se.fit = TRUE)
+
+
+```
+
+## Discussion
+
+*Return explicitly to your hypothesis: was it supported, partially supported, or not supported? What is the ecological interpretation of the effect size you found? What are the limitations of your data or model, and what would you do differently with more time or data?*
+
+```{r}
+
+#My hypothesis is partly supported, as i hypothesised that other predictors than area and grazing would be impactful, which turned out not to be entirely true. The part of my hypothesis about grazing having a major impact at high intensities did turn out to be true, and my hypothesis of area being the predictor carrying most of the explanation of variation also turned out to be true. From this, we can draw that areas in which for example restoration of nature and bird colonies is planned, the main thing that should be considered is whether or not the area is large enough to support this. From the prediction-plot, we see that abundance rises exponentially with area size, and therefore the larger the patch areas can be, the better. It is, however, also very important to make sure that grazing must not be too heavy in these patches. There is not much difference in effect of grazing from a light grazing level to a moderately heavy level, but once a heavy grazing level is reached major negative effects on bird abundance occurs.
+
+#As such, these two predictors should be the main once considered and focused extra on, when for example ecologist try to create new patches for bird habitats. This extra focus can for example come from the less energy and focus needed on considering whether other patches are near, or whether or not the altitude of the patch is perfect.
+
+#Some limitations of my data and model definetly include, that my residual plots showed slight problems in two out of four plots. It was not much, and can possibly be justified, as no model is perfect, but it is still a weakness. I would also very much like more data to work with, if models and predictions are to be more accurate. Only 56 observations, of which i had to exclude one as it was a major outlier, is not much to work with for this kind of data management.
+
+#One weakness is that this model only shows an association between area and grazing and the abundance of birds. It would be a stretch to say that these two predictor are the actual cause of the abundance.
+
+#Another limitation lies in independence. The model assumes that all patches are independent, but the fact that one predictor is related to distance between patches tells us that distance between patches are not equal. As such, some patches would be closer to each other than others, and would likely look more alike than patches further away. 
+
+#If i had more time i would like to explore different kinds of model types and different types of families. I have a feeling gamma was the wrong choice, although it did do a pretty good job. I would however like to try some different distributions.
+
+
+```
+
+
+## References
+
+*Packages and any external sources used.*
+
+
+
+citation(tidyverse)
+
+citation(readr)
+
+citation(GGally)
+
+citation(performance)
+
+citation(see)
+
+citation(car)
+
+citation(broom)
+
+citation(MuMIn)
+
+citation(ggplot2)
+
+
+
+````
+
+
